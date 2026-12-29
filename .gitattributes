@@ -1,0 +1,6 @@
+# 源码/构建文件统一 LF: 构建侧在 Linux, 防 Windows checkout 带 CRLF 进仓库或远端
+* text=auto
+*.c text eol=lf
+*.h text eol=lf
+Makefile text eol=lf
+README.md text eol=lf
