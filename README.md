@@ -23,7 +23,7 @@ vLoopEngine 把这块空闲的 VRAM 用起来:解码面池与 UI 合成面驻进
 
 ## 集成(宿主 API)
 
-引擎不回调宿主;宿主经 ~25 个函数消费(见 `wall_engine.h`):`wall_engine_set_dims` 给几何、`wall_engine_kms_attach` 给 KMS fd、每帧 `wall_engine_draw_base` / `wall_engine_ui_present` 传影子缓冲、`wall_engine_tick` 驱动帧索引、宿主轮询 `wall_engine_seq()` 置 dirty。当前宿主:paoai-monitor/fbmon(以 submodule 引入本仓库)。
+引擎不回调宿主;宿主经 27 个函数消费(见 `wall_engine.h`):`wall_engine_set_dims` 给几何、`wall_engine_kms_attach` 给 KMS fd、每帧 `wall_engine_draw_base` / `wall_engine_ui_present` 传影子缓冲、`wall_engine_tick` 驱动帧索引、宿主轮询 `wall_engine_seq()` 置 dirty。当前宿主:paoai-monitor/fbmon(以 submodule 引入本仓库)。
 
 ## 构建
 
