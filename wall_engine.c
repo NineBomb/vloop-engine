@@ -274,8 +274,16 @@ static void wall_blit_rect(int x0, int y0, int w, int h, unsigned char *dst) {
         static int probed = 0;
         if (!probed) {
             probed = 1;
-            const unsigned char *r0 = wall_frame + (size_t)800 * cw * 3;
-            const unsigned char *sh0 = dst + (size_t)800 * we_line;
+            /* v48.10: 探针行号/字节偏移钳位 — 小屏或高 SCALE 下防越界 */
+            const size_t WL = (size_t)we_line, W3 = (size_t)cw * 3;
+            const size_t o450 = WL > 1804 ? 1800 : WL - 4, o1800 = WL > 7204 ? 7200 : WL - 4,
+                         o640 = WL > 2564 ? 2560 : WL - 4, o100 = WL > 404 ? 400 : WL - 4;
+            const size_t q450 = W3 > 1353 ? 1350 : W3 - 3, q1800 = W3 > 5403 ? 5400 : W3 - 3,
+                         q640 = W3 > 1923 ? 1920 : W3 - 3;
+            const size_t pdr = we_yres > 1800 ? 1800 : (size_t)we_yres - 1;
+            const size_t psr = wall_ch > 1800 ? 1800 : (size_t)wall_ch - 1;
+            const unsigned char *r0 = wall_frame + psr * cw * 3;
+            const unsigned char *sh0 = dst + pdr * we_line;
             char hexb[96];
             for (int i = 0; i < 32; i++) {
                 static const char HX[] = "0123456789abcdef";
@@ -284,12 +292,12 @@ static void wall_blit_rect(int x0, int y0, int w, int h, unsigned char *dst) {
             }
             syslog(LOG_INFO, "[wall] blitprobe line=%u sh450=%08x sh1800=%08x sh640=%08x sh0_100=%08x | bytes1792=%s | ca450=%02x%02x%02x ca1800=%02x%02x%02x ca640=%02x%02x%02x",
                    we_line,
-                   *(const unsigned *)(sh0 + 450 * 4), *(const unsigned *)(sh0 + 1800 * 4),
-                   *(const unsigned *)(sh0 + 640 * 4), *(const unsigned *)(sh0 + 100 * 4),
+                   *(const unsigned *)(sh0 + o450), *(const unsigned *)(sh0 + o1800),
+                   *(const unsigned *)(sh0 + o640), *(const unsigned *)(sh0 + o100),
                    hexb,
-                   r0[450 * 3], r0[450 * 3 + 1], r0[450 * 3 + 2],
-                   r0[1800 * 3], r0[1800 * 3 + 1], r0[1800 * 3 + 2],
-                   r0[640 * 3], r0[640 * 3 + 1], r0[640 * 3 + 2]);
+                   r0[q450], r0[q450 + 1], r0[q450 + 2],
+                   r0[q1800], r0[q1800 + 1], r0[q1800 + 2],
+                   r0[q640], r0[q640 + 1], r0[q640 + 2]);
         }
     }
 }
@@ -346,7 +354,12 @@ static void wall_consume(void) {
             }
             continue;
         }
-        break;   /* EAGAIN / EOF */
+        if (r == 0) {                          /* v48.10: ffmpeg 死 — 管道 EOF 恒可读, 宿主 select 会空转 */
+            syslog(LOG_ERR, "[wall] stream: ffmpeg pipe EOF (解码进程死?), stream 后端停用");
+            close(wall_pipe);
+            wall_pipe = -1;
+        }
+        break;   /* EAGAIN */
     }
 }
 
@@ -422,7 +435,7 @@ static void wall_proc_render(unsigned char *dst) {
         unsigned seed = 20261229u;
         for (int i = 0; i < 512; i++) {
             seed = seed * 1103515245u + 12345u; sx[i] = (float)((seed >> 8) % 2560);
-            seed = seed * 1103515245u + 12345u; sy[i] = (float)((seed >> 8) % 1600);
+            seed = seed * 1103515245u + 12345u; sy[i] = (float)((seed >> 8) % (unsigned)(we_yres ? we_yres : 1));   /* v48.10: 星场钳到屏高 */
             sz[i] = 0.3f + (float)((seed >> 16) & 255) / 255.f;          /* 深度 → 速度/亮度/大小 */
             sp[i] = 4.f + sz[i] * 26.f;
         }
@@ -520,14 +533,16 @@ static uint32_t gpu_surf_to_fb(int sid) {
     uint32_t handle = 0;
     if (drmPrimeFDToHandle(we_kms_fd, d.objects[0].fd, &handle) < 0) {
         syslog(LOG_ERR, "[wall] gpu prime: %s", strerror(errno));
-        close(d.objects[0].fd);
+        for (uint32_t oi = 0; oi < d.num_objects; oi++) close(d.objects[oi].fd);
         return 0;
     }
-    close(d.objects[0].fd);
+    for (uint32_t oi = 0; oi < d.num_objects; oi++) close(d.objects[oi].fd);
     uint32_t npl = d.layers[0].num_planes < 4 ? d.layers[0].num_planes : 4;
     uint32_t lfmt = d.layers[0].drm_format;
     if (lfmt != DRM_FORMAT_NV12 && lfmt != DRM_FORMAT_P010) {
         syslog(LOG_ERR, "[wall] gpu 不支持的层格式 %#x", lfmt);
+        struct drm_gem_close gc; memset(&gc, 0, sizeof gc); gc.handle = handle;
+        drmIoctl(we_kms_fd, DRM_IOCTL_GEM_CLOSE, &gc);
         return 0;
     }
     uint32_t hd[4] = {0}, pi[4] = {0}, of[4] = {0};
@@ -540,6 +555,8 @@ static uint32_t gpu_surf_to_fb(int sid) {
     if (drmModeAddFB2(we_kms_fd, d.width, d.height, lfmt, hd, pi, of, &fb, 0) < 0) {
         syslog(LOG_ERR, "[wall] gpu addFB2 %ux%u fmt=%#x pitch=%u off=%u/%u: %s",
                d.width, d.height, lfmt, pi[0], of[0], of[1], strerror(errno));
+        struct drm_gem_close gc; memset(&gc, 0, sizeof gc); gc.handle = handle;
+        drmIoctl(we_kms_fd, DRM_IOCTL_GEM_CLOSE, &gc);
         return 0;
     }
     for (int i = 0; i < GPU_MAXSURF; i++) if (!gpu_surf[i].used) {
@@ -606,18 +623,18 @@ static void *gpu_thread(void *ud) {
     (void)ud;
     static unsigned char inbuf[1 << 20];    /* v47: 4MB→1MB (HEVC NAL 均 <100KB, 1MB 足够) */
     AVBufferRef *hwref = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_VAAPI);
-    if (!hwref) { syslog(LOG_ERR, "[wall] gpu: hwdevice alloc 失败"); return NULL; }
+    if (!hwref) { syslog(LOG_ERR, "[wall] gpu: hwdevice alloc 失败"); gpu_run = 0; return NULL; }
     AVHWDeviceContext *hw = (AVHWDeviceContext *)hwref->data;   /* data 在本 ffmpeg 是 uint8_t* */
     ((AVVAAPIDeviceContext *)hw->hwctx)->display = gpu_dpy;
     int rr = av_hwdevice_ctx_init(hwref);
     if (rr < 0) {
         char e[128]; av_strerror(rr, e, sizeof e);
         syslog(LOG_ERR, "[wall] gpu: hwdevice init: %s", e);
-        av_buffer_unref(&hwref); return NULL;
+        av_buffer_unref(&hwref); gpu_run = 0; return NULL;
     }
     const AVCodec *dec = avcodec_find_decoder(AV_CODEC_ID_HEVC);
     AVCodecContext *ctx = dec ? avcodec_alloc_context3(dec) : NULL;
-    if (!ctx) { syslog(LOG_ERR, "[wall] gpu: 无 HEVC 解码器"); av_buffer_unref(&hwref); return NULL; }
+    if (!ctx) { syslog(LOG_ERR, "[wall] gpu: 无 HEVC 解码器"); av_buffer_unref(&hwref); gpu_run = 0; return NULL; }
     ctx->hw_device_ctx = av_buffer_ref(hwref);
     ctx->get_format = gpu_get_format;
     ctx->extra_hw_frames = 12;              /* 12 面池 ≈47MB, 驻 VRAM 分区空位 */
@@ -625,12 +642,12 @@ static void *gpu_thread(void *ud) {
     if (rr < 0) {
         char e[128]; av_strerror(rr, e, sizeof e);
         syslog(LOG_ERR, "[wall] gpu: codec open: %s", e);
-        avcodec_free_context(&ctx); av_buffer_unref(&hwref); return NULL;
+        avcodec_free_context(&ctx); av_buffer_unref(&hwref); gpu_run = 0; return NULL;
     }
     FILE *f = fopen(wall_path, "rb");
     if (!f) {
         syslog(LOG_ERR, "[wall] gpu: 打不开 %s: %s", wall_path, strerror(errno));
-        avcodec_free_context(&ctx); av_buffer_unref(&hwref); return NULL;
+        avcodec_free_context(&ctx); av_buffer_unref(&hwref); gpu_run = 0; return NULL;
     }
     AVCodecParserContext *ps = av_parser_init(AV_CODEC_ID_HEVC);
     AVPacket *pkt = av_packet_alloc();
@@ -691,7 +708,10 @@ static void gpu_teardown(void) {
     if (gpu_ui_map && gpu_ui_map != MAP_FAILED) munmap(gpu_ui_map, gpu_ui_sz);
     gpu_ui_map = MAP_FAILED; gpu_ui_fb = 0; gpu_ui_hnd = 0; gpu_ui_sz = 0;
     gpu_video_plane = 0; gpu_ui_plane = 0;
-    for (int i = 0; i < GPU_MAXSURF; i++) gpu_surf[i].used = 0;
+    for (int i = 0; i < GPU_MAXSURF; i++) {
+        if (gpu_surf[i].used && gpu_surf[i].fb) drmModeRmFB(we_kms_fd, gpu_surf[i].fb);   /* v48.10: 回收缓存 per-surface FB */
+        gpu_surf[i].used = 0;
+    }
     gpu_on = 0;
 }
 
