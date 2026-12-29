@@ -450,7 +450,9 @@ static void wall_proc_render(unsigned char *dst) {
             unsigned char *p = dst + (size_t)py * we_line + (size_t)xx * 4;
             unsigned w = *(const unsigned *)p;
             int r = ((w >> 16) & 255) + b, gg = ((w >> 8) & 255) + b, bb = (w & 255) + b;
-            if (r > 255) r = 255; if (gg > 255) gg = 255; if (bb > 255) bb = 255;
+            if (r > 255) r = 255;
+            if (gg > 255) gg = 255;
+            if (bb > 255) bb = 255;
             *(unsigned *)p = we_to_native((r << 16) | (gg << 8) | bb);
         }
     }

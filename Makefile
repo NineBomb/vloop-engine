@@ -9,6 +9,7 @@ libvloopengine.a: wall_engine.o
 	ar rcs $@ $^
 
 wall_engine.o: wall_engine.c wall_engine.h
+	$(if $(strip $(PKG_GPU)),,$(error pkg-config deps missing: libdrm libwebp libavcodec libavutil libva libva-drm))
 	$(CC) $(CFLAGS) $(PKG_GPU) -c wall_engine.c -o $@
 
 clean:
