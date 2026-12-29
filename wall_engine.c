@@ -9,10 +9,10 @@
  *   运行 CPU = 仅宿主合成 (ffmpeg 填完即退, 省 ~20% 一核); GPU VCN 回 idle。
  * 填充: ffmpeg -hwaccel vaapi ... -vf hflip,scale=CW:CH,format=nv12 -f rawvideo - 逐帧读入可增长缓存
  *   (每帧 CW×CH NV12; hflip+scale 在填充时一次做完)。缓存分辨率 = 屏幕 >> wall_shift,
- *   **FBMON_WALL_SCALE=1/2/4 → 全/半/1-4 分辨率, 默认半 (1280×800): 241 帧 × 1.5MB ≈ 370MB**
+ *   **VLOOP_WALL_SCALE=1/2/4 → 全/半/1-4 分辨率, 默认半 (1280×800): 241 帧 × 1.5MB ≈ 370MB**
  *   (v33.1: 用户嫌 1.47GB 大 → 降 4×; 毛玻璃清晰度不变——它本就降到 640×400; 缝隙条带略软)。
  * 合成 (v37): 面板 = 宿主半透明 α-混壁纸; 壁纸全屏 blit (wall_blit_rect 缓存像素驱动, k×k 块复制)。
- * FBMON_WALLPAPER=1 启用; 设置菜单「显示」切换播放 (缓存保留, 重开不重解码)。
+ * VLOOP_WALLPAPER=1 启用; 设置菜单「显示」切换播放 (缓存保留, 重开不重解码)。
  * VRAM 取舍: 填充后 ffmpeg 退出 → 解码面释放 → VRAM 回 ~210M (换零停顿循环/低功耗/精确帧率)。
  *
  * v48 拆文件改名约定: fb_xres/fb_yres/fb_line → we_xres/we_yres/we_line;
@@ -71,7 +71,7 @@ static int      wall_enabled = -1;        /* -1 未定 / 0 不可用 / 1 可用 
 static int      wall_on = 0;              /* 播放中 */
 static int      g_wall_ready = 0;         /* 缓存有帧且呈现已开始 */
 static int      g_panel_blend = 1;        /* 1=面板逐像素 α-混壁纸 (v36) / 0=面板实色无效果 (测壁纸层地板) */
-static int      g_wall_only = 0;          /* v40: FBMON_WALLONLY=1 — 宿主监视全关, 纯壁纸满屏 (隔离壁纸质量用) */
+static int      g_wall_only = 0;          /* v40: VLOOP_WALLONLY=1 — 宿主监视全关, 纯壁纸满屏 (隔离壁纸质量用) */
 static int      wall_fps = 24;
 static unsigned char *wall_cache = NULL;  /* 帧缓存 (可增长; wall_ncache × wall_fsize) */
 static unsigned wall_ncache = 0;          /* 缓存帧数 */
@@ -80,8 +80,8 @@ static unsigned wall_idx = 0;             /* 当前帧索引 */
 static unsigned char *wall_frame = NULL;  /* 当前呈现帧指针 (= wall_cache + idx*wall_fsize) */
 static unsigned wall_fsize = 0;
 static int      wall_shift = 1;             /* 缓存分辨率 = 屏幕 >> wall_shift (v33.1: 默认 1=半分辨率, RAM 降 4×) */
-static unsigned wall_cw = 0, wall_ch = 0;  /* 缓存帧尺寸 (FBMON_WALL_SCALE=1/2/4 → shift 0/1/2) */
-/* v44: 主流三后端 FBMON_WALL_BACKEND=cache|stream|seq|proc (默认 cache=现状) */
+static unsigned wall_cw = 0, wall_ch = 0;  /* 缓存帧尺寸 (VLOOP_WALL_SCALE=1/2/4 → shift 0/1/2) */
+/* v44: 主流三后端 VLOOP_WALL_BACKEND=cache|stream|seq|proc (默认 cache=现状) */
 static int      wall_backend = 0;            /* 0 全缓存 1 流式硬解 2 帧序列压缩存RAM 3 程序化星空 5 gpu 双平面 */
 static int      wall_pipe = -1;              /* stream: ffmpeg rawvideo 管道 (非阻塞) */
 static size_t   wall_part = 0;              /* stream: 半帧累积字节 */
@@ -92,13 +92,13 @@ static unsigned seq_n = 0;
 static unsigned long g_wall_renders = 0; /* 合成壁纸的渲染计数 (诊断) */
 static char     wall_path[256] = "/usr/local/share/vloop-engine/wallpaper.mp4";
 
-/* ---------------- v46: gpu 后端 (FBMON_GPU=1) 状态 ----------------
+/* ---------------- v46: gpu 后端 (VLOOP_GPU=1) 状态 ----------------
  * 视频平面(NV12/P010): 进程内 libavcodec VAAPI 解码 → vaExportSurfaceHandle
  * (DRM_PRIME_2) → drmPrimeFDToHandle → plain drmModeAddFB2(变体 B) → setplane
  * 硬件放大全屏。UI 平面(ARGB8888): 影子 premultiplied α → BO → setplane 硬件混。
  * 解码面驻 VRAM 分区空位(12 面池 ≈47MB)。primary 保持现状。 */
 static int            gpu_on = 0;                 /* 1 = 双平面呈现已生效 */
-static int            gpu_want = 0;               /* FBMON_GPU=1 意图 (wall_engine_init 解析) */
+static int            gpu_want = 0;               /* VLOOP_GPU=1 意图 (wall_engine_init 解析) */
 static uint32_t       gpu_ui_plane = 0, gpu_video_plane = 0;
 static uint32_t       gpu_ui_fb = 0, gpu_ui_hnd = 0;
 static unsigned char *gpu_ui_map = MAP_FAILED;
@@ -111,27 +111,27 @@ static volatile int   gpu_run = 0;                /* 解码线程运行中 */
 void wall_engine_init(void) {
     if (we_env_done) return;
     we_env_done = 1;
-    const char *pb = getenv("FBMON_PANEL_BLEND");
+    const char *pb = getenv("VLOOP_PANEL_BLEND");
     if (pb && pb[0] == '0') g_panel_blend = 0;
-    const char *wo = getenv("FBMON_WALLONLY");
+    const char *wo = getenv("VLOOP_WALLONLY");
     if (wo && wo[0] == '1') g_wall_only = 1;
-    const char *f = getenv("FBMON_WALLFPS");
+    const char *f = getenv("VLOOP_WALLFPS");
     if (f) { int v = atoi(f); if (v >= 1 && v <= 60) wall_fps = v; }
-    const char *p = getenv("FBMON_WALLPAPER_FILE");
+    const char *p = getenv("VLOOP_WALLPAPER_FILE");
     if (p && p[0]) snprintf(wall_path, sizeof wall_path, "%s", p);
-    const char *gp = getenv("FBMON_GPU");
+    const char *gp = getenv("VLOOP_GPU");
     gpu_want = gp && gp[0] && strcmp(gp, "0") != 0;      /* v46: gpu 后端意图 */
-    /* v44: 主流三后端 FBMON_WALL_BACKEND=cache|stream|seq|proc */
-    const char *bk = getenv("FBMON_WALL_BACKEND");
+    /* v44: 主流三后端 VLOOP_WALL_BACKEND=cache|stream|seq|proc */
+    const char *bk = getenv("VLOOP_WALL_BACKEND");
     if (bk) {
         if (!strcmp(bk, "stream")) wall_backend = 1;
         else if (!strcmp(bk, "seq")) wall_backend = 2;
         else if (!strcmp(bk, "proc")) wall_backend = 3;
         else if (!strcmp(bk, "intra")) wall_backend = 4;   /* v44.1: 预烘低压缩资产+流式 */
     }
-    /* 缓存分辨率 (v33.1): FBMON_WALL_SCALE=1/2/4 → 全/半/1-4 分辨率。默认半 (RAM 降 4×, 毛玻璃清晰度不变——
+    /* 缓存分辨率 (v33.1): VLOOP_WALL_SCALE=1/2/4 → 全/半/1-4 分辨率。默认半 (RAM 降 4×, 毛玻璃清晰度不变——
        它本就降到 640×400; 缝隙条带略软, 可接受)。 */
-    const char *sc = getenv("FBMON_WALL_SCALE");
+    const char *sc = getenv("VLOOP_WALL_SCALE");
     wall_shift = 1;
     if (sc) { int v = atoi(sc); if (v == 1) wall_shift = 0; else if (v == 4) wall_shift = 2; }
 }
@@ -144,7 +144,7 @@ void wall_engine_set_dims(int xres, int yres, int line, int rs, int gs, int bs) 
 /* KMS attach 之后: 后端裁决 (gpu 优先/真回退)、素材检查、缓存尺寸; 1=可用 */
 int wall_engine_finalize(void) {
     wall_enabled = 0;
-    const char *e = getenv("FBMON_WALLPAPER");
+    const char *e = getenv("VLOOP_WALLPAPER");
     if (!e || e[0] != '1') return 0;
     if ((!gpu_want || !gpu_on) && access(WALL_FFMPEG, X_OK) != 0) return 0;   /* v46: gpu 不需要 ffmpeg; v46.1: gpu 失败回退缓存后端时仍需要 */
     if (access(wall_path, R_OK) != 0) return 0;
@@ -225,7 +225,7 @@ static unsigned wall_fill(void) {
 
 /* 壁纸 blit (v39): 缓存已是 RGB24 (填充期转换), 运行时只做 3→4 字节展开 + k×k 块复制
    (k = 1<<wall_shift)。旧运行时 NV12→RGB 实测 7.7 ms/帧; 展开形态 1.4 ms (bench_v39 b4)。
-   矩形裁剪到屏幕内; k=1 (FBMON_WALL_SCALE=1) 时退化为 1:1 展开。dst = 宿主影子缓冲。 */
+   矩形裁剪到屏幕内; k=1 (VLOOP_WALL_SCALE=1) 时退化为 1:1 展开。dst = 宿主影子缓冲。 */
 static void wall_blit_rect(int x0, int y0, int w, int h, unsigned char *dst) {
     const unsigned cw = wall_cw;
     const int shf = wall_shift;
@@ -821,7 +821,7 @@ int wall_engine_start(void) {
 int wall_engine_set_on(int on) {
     if (on) {
         if (wall_enabled != 1) {
-            syslog(LOG_INFO, "[wall] 壁纸不可用 (FBMON_WALLPAPER/ffmpeg/素材 缺失)");
+            syslog(LOG_INFO, "[wall] 壁纸不可用 (VLOOP_WALLPAPER/ffmpeg/素材 缺失)");
             return 0;
         }
         return wall_engine_start();

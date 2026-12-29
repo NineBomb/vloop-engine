@@ -20,7 +20,7 @@
 #ifndef WALL_ENGINE_H
 #define WALL_ENGINE_H
 
-/* 早期 env 解析 (FBMON_WALLPAPER/_FILE/_SCALE/_BACKEND/_FPS/_PANEL_BLEND/_WALLONLY/_GPU);
+/* 早期 env 解析 (VLOOP_WALLPAPER/_FILE/_SCALE/_BACKEND/_FPS/_PANEL_BLEND/_WALLONLY/_GPU);
    须在 KMS attach 之前调 (宿主 fb_takeover 开头)。幂等。 */
 void wall_engine_init(void);
 /* 宿主几何 (fb_takeover 取得 fb 参数后调): line = bytes/line, rs/gs/bs = 通道位移 */
@@ -39,7 +39,7 @@ int  wall_engine_active(void);                   /* on && ready */
 int  wall_engine_enabled(void);
 int  wall_engine_gpu_on(void);                   /* 1=双平面呈现已生效 (视频平面代劳基层) */
 int  wall_engine_panel_blend(void);
-int  wall_engine_only(void);                     /* FBMON_WALLONLY=1: 宿主监视全关 */
+int  wall_engine_only(void);                     /* VLOOP_WALLONLY=1: 宿主监视全关 */
 int  wall_engine_backend(void);
 int  wall_engine_pipe_fd(void);                  /* stream 管道 fd; -1=无 */
 void wall_engine_consume(void);                  /* 管道可读 → 换呈现帧 */
