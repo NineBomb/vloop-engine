@@ -46,6 +46,7 @@ void wall_engine_consume(void);                  /* 管道可读 → 换呈现�
 void wall_engine_tick(void);                     /* 时间驱动帧索引 / seq 解压 / proc 心跳 */
 void wall_engine_draw_base(unsigned char *dst);  /* 基层铺底 (cache/seq blit 或 proc 星空) 写进 dst */
 void wall_engine_ui_present(const unsigned char *src, size_t nbytes);  /* UI 影子 → UI 平面 setplane */
+void *wall_engine_ui_target(void);                  /* v48.29: gpu 模式 UI 平面 BO 映射指针 (宿主直接绘入, 省影子缓冲) */
 void wall_engine_screen_off(int off);            /* 熄屏: 解码暂停 (平面不禁, 唤醒即续) */
 unsigned wall_engine_frame_count(void);          /* 缓存帧数 (诊断) */
 unsigned long wall_engine_render_count(void);   /* 基层合成计数 (诊断) */

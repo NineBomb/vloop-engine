@@ -100,9 +100,10 @@ static char     wall_path[256] = "/usr/local/share/vloop-engine/wallpaper.mp4";
 static int            gpu_on = 0;                 /* 1 = 双平面呈现已生效 */
 static int            gpu_want = 0;               /* VLOOP_GPU=1 意图 (wall_engine_init 解析) */
 static uint32_t       gpu_ui_plane = 0, gpu_video_plane = 0;
-static uint32_t       gpu_ui_fb = 0, gpu_ui_hnd = 0;
-static unsigned char *gpu_ui_map = MAP_FAILED;
+static uint32_t       gpu_ui_fb[2] = { 0, 0 }, gpu_ui_hnd[2] = { 0, 0 };
+static unsigned char *gpu_ui_map[2] = { MAP_FAILED, MAP_FAILED };
 static unsigned long  gpu_ui_sz = 0;
+static int            gpu_ui_cur = 0;   /* v48.30: 当前扫描的前板; 绘制走背板, setplane 原子切换 */
 static VADisplay      gpu_dpy = NULL;
 static pthread_t      gpu_thr;
 static volatile int   gpu_run = 0;                /* 解码线程运行中 */
@@ -699,14 +700,18 @@ static void gpu_teardown(void) {
     if (we_kms_fd >= 0) {
         if (gpu_video_plane) drmModeSetPlane(we_kms_fd, gpu_video_plane, we_kms_crtc, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         if (gpu_ui_plane) drmModeSetPlane(we_kms_fd, gpu_ui_plane, we_kms_crtc, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-        if (gpu_ui_fb) drmModeRmFB(we_kms_fd, gpu_ui_fb);
-        if (gpu_ui_hnd) {
-            struct drm_gem_close gc; memset(&gc, 0, sizeof gc); gc.handle = gpu_ui_hnd;
-            drmIoctl(we_kms_fd, DRM_IOCTL_GEM_CLOSE, &gc);
+        for (int i = 0; i < 2; i++) {
+            if (gpu_ui_fb[i]) drmModeRmFB(we_kms_fd, gpu_ui_fb[i]);
+            if (gpu_ui_hnd[i]) {
+                struct drm_gem_close gc; memset(&gc, 0, sizeof gc); gc.handle = gpu_ui_hnd[i];
+                drmIoctl(we_kms_fd, DRM_IOCTL_GEM_CLOSE, &gc);
+            }
+            if (gpu_ui_map[i] && gpu_ui_map[i] != MAP_FAILED) munmap(gpu_ui_map[i], gpu_ui_sz);
         }
     }
-    if (gpu_ui_map && gpu_ui_map != MAP_FAILED) munmap(gpu_ui_map, gpu_ui_sz);
-    gpu_ui_map = MAP_FAILED; gpu_ui_fb = 0; gpu_ui_hnd = 0; gpu_ui_sz = 0;
+    gpu_ui_map[0] = gpu_ui_map[1] = MAP_FAILED;
+    gpu_ui_fb[0] = gpu_ui_fb[1] = 0; gpu_ui_hnd[0] = gpu_ui_hnd[1] = 0; gpu_ui_sz = 0;
+    gpu_ui_cur = 0;
     gpu_video_plane = 0; gpu_ui_plane = 0;
     for (int i = 0; i < GPU_MAXSURF; i++) {
         if (gpu_surf[i].used && gpu_surf[i].fb) drmModeRmFB(we_kms_fd, gpu_surf[i].fb);   /* v48.10: 回收缓存 per-surface FB */
@@ -720,19 +725,21 @@ static void gpu_teardown(void) {
 int wall_engine_kms_attach(int fd_, int crtc_, int x, int y, int line_) {
     we_kms_fd = fd_; we_kms_crtc = crtc_;
     we_xres = x; we_yres = y; we_line = line_;
-    /* UI BO: ARGB8888 (初始全透明) */
+    /* UI BO ×2 (双缓冲, ARGB8888 初始全透明): 绘入背板、setplane 原子切换, 消渐进绘制闪烁 */
     struct drm_mode_create_dumb cr; memset(&cr, 0, sizeof cr);
     cr.width = we_xres; cr.height = we_yres; cr.bpp = 32;
-    if (drmIoctl(we_kms_fd, DRM_IOCTL_MODE_CREATE_DUMB, &cr) < 0) { perror("wall: gpu create_dumb"); return -1; }
-    gpu_ui_hnd = cr.handle; gpu_ui_sz = cr.size;
-    struct drm_mode_map_dumb md; memset(&md, 0, sizeof md); md.handle = cr.handle;
-    if (drmIoctl(we_kms_fd, DRM_IOCTL_MODE_MAP_DUMB, &md) < 0) goto err;
-    gpu_ui_map = mmap(NULL, cr.size, PROT_READ | PROT_WRITE, MAP_SHARED, we_kms_fd, md.offset);
-    if (gpu_ui_map == MAP_FAILED) { perror("wall: gpu mmap ui bo"); goto err; }
-    memset(gpu_ui_map, 0, cr.size);
-    uint32_t hd4[4] = { cr.handle, 0, 0, 0 }, pi4[4] = { cr.pitch, 0, 0, 0 }, of4[4] = { 0, 0, 0, 0 };
-    if (drmModeAddFB2(we_kms_fd, we_xres, we_yres, DRM_FORMAT_ARGB8888, hd4, pi4, of4, &gpu_ui_fb, 0) < 0) {
-        perror("wall: gpu ui addFB2"); goto err;
+    for (int i = 0; i < 2; i++) {
+        if (drmIoctl(we_kms_fd, DRM_IOCTL_MODE_CREATE_DUMB, &cr) < 0) { perror("wall: gpu create_dumb"); return -1; }
+        gpu_ui_hnd[i] = cr.handle; gpu_ui_sz = cr.size;
+        struct drm_mode_map_dumb md; memset(&md, 0, sizeof md); md.handle = cr.handle;
+        if (drmIoctl(we_kms_fd, DRM_IOCTL_MODE_MAP_DUMB, &md) < 0) goto err;
+        gpu_ui_map[i] = mmap(NULL, cr.size, PROT_READ | PROT_WRITE, MAP_SHARED, we_kms_fd, md.offset);
+        if (gpu_ui_map[i] == MAP_FAILED) { perror("wall: gpu mmap ui bo"); goto err; }
+        memset(gpu_ui_map[i], 0, cr.size);
+        uint32_t hd4[4] = { cr.handle, 0, 0, 0 }, pi4[4] = { cr.pitch, 0, 0, 0 }, of4[4] = { 0, 0, 0, 0 };
+        if (drmModeAddFB2(we_kms_fd, we_xres, we_yres, DRM_FORMAT_ARGB8888, hd4, pi4, of4, &gpu_ui_fb[i], 0) < 0) {
+            perror("wall: gpu ui addFB2"); goto err;
+        }
     }
     /* 选平面: 视频 = 可路由+空闲+NV12|P010; UI = 可路由+空闲+ARGB8888 (与视频不同) */
     drmSetClientCap(we_kms_fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1);
@@ -774,7 +781,7 @@ int wall_engine_kms_attach(int fd_, int crtc_, int x, int y, int line_) {
     if (vaInitialize(gpu_dpy, &vmaj, &vmin) != VA_STATUS_SUCCESS) {
         syslog(LOG_ERR, "[wall] gpu vaInitialize 失败"); gpu_dpy = NULL; goto err;
     }
-    if (drmModeSetPlane(we_kms_fd, gpu_ui_plane, we_kms_crtc, gpu_ui_fb, 0, 0, 0,
+    if (drmModeSetPlane(we_kms_fd, gpu_ui_plane, we_kms_crtc, gpu_ui_fb[0], 0, 0, 0,
                         we_xres, we_yres, 0, 0,
                         (uint32_t)we_xres << 16, (uint32_t)we_yres << 16) < 0) {
         perror("wall: gpu ui setplane"); goto err;
@@ -884,11 +891,21 @@ void wall_engine_draw_base(unsigned char *dst) {
 
 /* UI 影子 → UI 平面 (gpu 模式硬件 α-混; 宿主 render_all 每帧调) */
 void wall_engine_ui_present(const unsigned char *src, size_t nbytes) {
-    if (!gpu_on || !gpu_ui_map || gpu_ui_map == MAP_FAILED) return;
-    memcpy(gpu_ui_map, src, nbytes);
-    drmModeSetPlane(we_kms_fd, gpu_ui_plane, we_kms_crtc, gpu_ui_fb, 0, 0, 0,
+    if (!gpu_on || gpu_ui_map[0] == MAP_FAILED) return;
+    /* v48.30 双缓冲: 宿主绘入背板 (1-cur), present 时 setplane 原子切换。
+       src==背板时跳过自拷贝; src 为外部缓冲时拷进背板。 */
+    int back = 1 - gpu_ui_cur;
+    if (src != (const unsigned char *)gpu_ui_map[back]) memcpy(gpu_ui_map[back], src, nbytes);
+    drmModeSetPlane(we_kms_fd, gpu_ui_plane, we_kms_crtc, gpu_ui_fb[back], 0, 0, 0,
                     we_xres, we_yres, 0, 0,
                     (uint32_t)we_xres << 16, (uint32_t)we_yres << 16);
+    gpu_ui_cur = back;
+}
+
+/* v48.29: UI 平面 BO 映射指针 — 宿主直接绘入, 省 16.4MB RAM 影子 + 每帧一次全帧 memcpy */
+void *wall_engine_ui_target(void) {
+    if (!gpu_on || gpu_ui_map[0] == MAP_FAILED) return NULL;
+    return gpu_ui_map[1 - gpu_ui_cur];   /* v48.30: 背板 — 宿主绘入此处, present 时原子切换 */
 }
 
 /* v40 诊断: 缓存前 2 帧交宿主落盘 (隔离「仅首帧有色」vs「全缓存有色」); 返回写入字节数 */
