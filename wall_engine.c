@@ -90,7 +90,7 @@ static unsigned char **seq_buf = NULL;       /* seq: WebP 压缩帧数组 (压�
 static size_t   *seq_len = NULL;
 static unsigned seq_n = 0;
 static unsigned long g_wall_renders = 0; /* 合成壁纸的渲染计数 (诊断) */
-static char     wall_path[256] = "/home/llmuser/screen-monitor/wallpaper.mp4";
+static char     wall_path[256] = "/usr/local/share/vloop-engine/wallpaper.mp4";
 
 /* ---------------- v46: gpu 后端 (FBMON_GPU=1) 状态 ----------------
  * 视频平面(NV12/P010): 进程内 libavcodec VAAPI 解码 → vaExportSurfaceHandle
