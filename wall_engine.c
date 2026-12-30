@@ -896,9 +896,25 @@ void wall_engine_ui_present(const unsigned char *src, size_t nbytes) {
        src==背板时跳过自拷贝; src 为外部缓冲时拷进背板。 */
     int back = 1 - gpu_ui_cur;
     if (src != (const unsigned char *)gpu_ui_map[back]) memcpy(gpu_ui_map[back], src, nbytes);
-    drmModeSetPlane(we_kms_fd, gpu_ui_plane, we_kms_crtc, gpu_ui_fb[back], 0, 0, 0,
+    int rc = drmModeSetPlane(we_kms_fd, gpu_ui_plane, we_kms_crtc, gpu_ui_fb[back], 0, 0, 0,
                     we_xres, we_yres, 0, 0,
                     (uint32_t)we_xres << 16, (uint32_t)we_yres << 16);
+    /* v48.35: setplane 返回值此前不查 — 间歇失败会"影子活/屏冻"; 限频日志 + 30s 心跳 */
+    static unsigned long np = 0, nf = 0;
+    static time_t last_err = 0, last_hb = 0;
+    np++;
+    if (rc != 0) {
+        nf++;
+        if (time(NULL) - last_err > 5) {
+            last_err = time(NULL);
+            syslog(LOG_ERR, "[wall] setplane rc=%d (present#%lu fail#%lu)", rc, np, nf);
+        }
+    }
+    time_t tnow = time(NULL);
+    if (tnow - last_hb >= 30) {
+        last_hb = tnow;
+        syslog(LOG_INFO, "[wall] present hb: n=%lu fail=%lu cur=%d", np, nf, gpu_ui_cur);
+    }
     gpu_ui_cur = back;
 }
 
